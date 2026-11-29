@@ -34,31 +34,67 @@ def run_cmake(cmake_dir, preset):
     run_command("cmake {} --preset={}".format(cmake_dir, preset))
 
 
+def get_build_dir(cmake_dir, preset):
+    base = preset
+    for suffix in ("-train", "-opti"):
+        if base.endswith(suffix) and "-pgo" in base:
+            base = base[: -len(suffix)]
+            break
+    return os.path.join(cmake_dir, f"cmake-build-{base}")
+
+
+def find_llvm_profdata(build_dir):
+    cache_path = os.path.join(build_dir, "CMakeCache.txt")
+    if os.path.isfile(cache_path):
+        with open(cache_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if line.startswith("CMAKE_CXX_COMPILER:"):
+                    compiler_dir = os.path.dirname(line.split("=", 1)[1].strip())
+                    for rel in ("llvm-profdata", os.path.join("compiler", "llvm-profdata")):
+                        candidate = os.path.join(compiler_dir, rel)
+                        if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                            return candidate
+                    break
+    return shutil.which("llvm-profdata-23") or shutil.which("llvm-profdata")
+
+
+def merge_pgo_profiles(build_dir):
+    pgo_dir = os.path.join(build_dir, "pgo-data")
+    profraws = sorted(glob.glob(os.path.join(pgo_dir, "*.profraw")))
+    if not profraws:
+        return
+    llvm_profdata = find_llvm_profdata(build_dir)
+    profdata = os.path.join(pgo_dir, "default.profdata")
+    run_command([llvm_profdata, "merge", f"-output={profdata}", *profraws], capture=False)
+
+
 def build(cmake_dir, preset):
-    run_command("cmake --build {}/cmake-build-{} -j".format(cmake_dir, preset))
+    build_dir = get_build_dir(cmake_dir, preset)
+    run_command(["cmake", "--build", build_dir, "-j"])
 
 
 def test(cmake_dir, preset, prof_dir=None):
+    build_dir = get_build_dir(cmake_dir, preset)
     if prof_dir is not None:
         if os.path.exists(prof_dir):
             shutil.rmtree(prof_dir)
         os.makedirs(prof_dir, exist_ok=True)
-        bins = sorted(glob.glob(os.path.join(cmake_dir, f"cmake-build-{preset}", "bin", "*Tests")))
+        bins = sorted(glob.glob(os.path.join(build_dir, "bin", "*Tests")))
         for b in bins:
             env = os.environ.copy()
             env["LLVM_PROFILE_FILE"] = os.path.join(prof_dir, f"{os.path.basename(b)}.profraw")
             run_command([b], env=env, capture=False)
         return
     n_cpus = os.cpu_count()
-    run_command("ctest --test-dir {}/cmake-build-{} -j {} --output-on-failure".format(cmake_dir, preset, n_cpus))
+    run_command(["ctest", "--test-dir", build_dir, "-j", str(n_cpus), "--output-on-failure"])
 
 
 def run_gcc_coverage(cmake_dir, preset, extra_args):
-    build_dir = os.path.join(cmake_dir, f"cmake-build-{preset}")
+    build_dir = get_build_dir(cmake_dir, preset)
     cov_dir = os.path.join(build_dir, "Coverage")
     os.makedirs(cov_dir, exist_ok=True)
 
-    obj_dir = os.path.join(build_dir, "test") if os.path.isdir(os.path.join(build_dir, "test")) else build_dir
+    obj_dir = next((os.path.join(build_dir, d) for d in ("test", "UnitTests") if os.path.isdir(os.path.join(build_dir, d))), build_dir)
     cmd = [
         "gcovr",
         "--root",
@@ -67,9 +103,13 @@ def run_gcc_coverage(cmake_dir, preset, extra_args):
         "--exclude",
         "test/",
         "--exclude",
+        "UnitTests/",
+        "--exclude",
         "cmake-build-.*",
         "--exclude",
         "cmake/",
+        "--exclude",
+        "submodules/",
         "--exclude",
         "Simd/",
         "--exclude",
@@ -95,7 +135,7 @@ def run_gcc_coverage(cmake_dir, preset, extra_args):
 
 
 def run_clang_coverage(cmake_dir, preset, extra_args):
-    build_dir = os.path.join(cmake_dir, f"cmake-build-{preset}")
+    build_dir = get_build_dir(cmake_dir, preset)
     cov_dir = os.path.join(build_dir, "Coverage")
     prof_dir = os.path.join(build_dir, "profraw")
     os.makedirs(cov_dir, exist_ok=True)
@@ -108,7 +148,7 @@ def run_clang_coverage(cmake_dir, preset, extra_args):
         profraws = sorted(glob.glob(os.path.join(build_dir, "*.profraw")))
     profdata = os.path.join(cov_dir, "coverage.profdata")
 
-    llvm_profdata = shutil.which("llvm-profdata-23") or shutil.which("llvm-profdata")
+    llvm_profdata = find_llvm_profdata(build_dir)
     llvm_cov = shutil.which("llvm-cov-23") or shutil.which("llvm-cov")
     run_command([llvm_profdata, "merge", "-sparse", *profraws, "-o", profdata], capture=False)
 
@@ -116,7 +156,7 @@ def run_clang_coverage(cmake_dir, preset, extra_args):
     for b in bins[1:]:
         obj_args.extend(["-object", b])
 
-    ignore_re = "--ignore-filename-regex=(test/|cmake-build-|cmake/|Simd/|Profiler/|NpyCpp/|Performance/|Eigen/)"
+    ignore_re = "--ignore-filename-regex=(test/|UnitTests/|cmake-build-|cmake/|submodules/|Simd/|Profiler/|NpyCpp/|Performance/|Eigen/)"
     run_command([llvm_cov, "show", "-format=html", f"-output-dir={cov_dir}", f"-instr-profile={profdata}", *obj_args, ignore_re], capture=False)
     report_cmd = [llvm_cov, "report", f"-instr-profile={profdata}", *obj_args, ignore_re]
     if extra_args:
@@ -157,10 +197,18 @@ def main():
 
         if args.debug > 1:
             print("\t[{}] testing...".format(preset))
-        prof_dir = os.path.join(args.dir, f"cmake-build-{preset}", "profraw") if preset == "clang-coverage" else None
+        build_dir = get_build_dir(args.dir, preset)
+        prof_dir = os.path.join(build_dir, "profraw") if preset == "clang-coverage" else None
         test(args.dir, preset, prof_dir=prof_dir)
         if args.debug > 1:
             print("\t[{}] ... testing done!".format(preset))
+
+        if "-pgo" in preset and preset.endswith("-train") and not preset.startswith("gcc-"):
+            if args.debug > 1:
+                print("\t[{}] merging PGO profiles...".format(preset))
+            merge_pgo_profiles(build_dir)
+            if args.debug > 1:
+                print("\t[{}] ... PGO merge done!".format(preset))
 
         if preset == "gcc-coverage":
             if args.debug > 1:
