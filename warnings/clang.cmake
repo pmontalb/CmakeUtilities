@@ -81,8 +81,15 @@ if (_EFFECTIVE_CLANG_VERSION VERSION_GREATER_EQUAL "19.0")
     endif()
 endif()
 
-# Clang 22+ (2026)
-if (_EFFECTIVE_CLANG_VERSION VERSION_GREATER_EQUAL "22.0")
+# Clang 22 (2026) - experimental lifetime safety warning before Clang 23 renamed it
+if (_EFFECTIVE_CLANG_VERSION VERSION_GREATER_EQUAL "22.0" AND _EFFECTIVE_CLANG_VERSION VERSION_LESS "23.0")
+    list(APPEND PEDANTIC_WARNING_FLAGS
+        -Wno-experimental-lifetime-safety-intra-tu-suggestions
+    )
+endif()
+
+# Clang 23+ (2026)
+if (_EFFECTIVE_CLANG_VERSION VERSION_GREATER_EQUAL "23.0")
     list(APPEND PEDANTIC_WARNING_FLAGS
         -Wno-lifetime-safety-intra-tu-suggestions
         -Wno-lifetime-safety-intra-tu-constructor-suggestions
