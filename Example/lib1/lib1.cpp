@@ -46,6 +46,6 @@ namespace lib1
 		for (size_t i = 0; i < x.size(); ++i)
 			x[i] = static_cast<double>(x.size() - i) * 0.5;
 
-		std::sort(x.begin(), x.end(), [](const auto /*a*/, const auto /*b*/) { return true; });
+		std::sort(x.begin(), x.end(), [](const double a, const double b) { return a <= b; });
 	}
 }	 // namespace lib1
