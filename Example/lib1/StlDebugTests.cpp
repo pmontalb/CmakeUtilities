@@ -38,6 +38,10 @@ TEST_F(StlDebugTests, AccessOutOfBounds)
 
 TEST_F(StlDebugTests, SortWithNonReflexiveFunction)
 {
+#if defined(__clang__) && __clang_major__ == 22 && defined(__GLIBCXX__)
+	GTEST_SKIP() << "Hangs in GTest threadsafe death test under Clang 22 + libstdc++ _GLIBCXX_DEBUG";
+#else
 	lib1::ThisViolatesStlDebugChecks thisViolatesStlDebugChecks;
 	ASSERT_DEATH_NO_WARNING(thisViolatesStlDebugChecks.SortWithNonReflexiveFunction(), "irreflexive");
+#endif
 }
