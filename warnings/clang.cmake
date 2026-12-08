@@ -93,6 +93,7 @@ if (_EFFECTIVE_CLANG_VERSION VERSION_GREATER_EQUAL "23.0")
     list(APPEND PEDANTIC_WARNING_FLAGS
         -Wno-lifetime-safety-intra-tu-suggestions
         -Wno-lifetime-safety-intra-tu-constructor-suggestions
+        -Wno-lifetime-safety-invalidation
     )
 endif()
 
