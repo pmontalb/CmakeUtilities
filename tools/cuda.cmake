@@ -26,6 +26,52 @@ endif()
 enable_language(CUDA)
 find_package(CUDAToolkit REQUIRED)
 
+find_package(cudss QUIET)
+set(CUDA_CUDSS_TARGET "")
+if (cudss_FOUND AND TARGET nvidia::cudss::cudss)
+    set(CUDA_CUDSS_TARGET nvidia::cudss::cudss)
+elseif (cudss_FOUND AND TARGET cudss::cudss)
+    set(CUDA_CUDSS_TARGET cudss::cudss)
+elseif (TARGET cudss)
+    set(CUDA_CUDSS_TARGET cudss)
+else()
+    find_path(CUDSS_INCLUDE_DIR
+        NAMES cudss.h
+        HINTS
+            "/usr/include/libcudss/${CUDAToolkit_VERSION_MAJOR}"
+            "${CUDAToolkit_INCLUDE_DIRS}"
+            "/usr/local/cuda/include"
+    )
+    find_library(CUDSS_LIBRARY
+        NAMES cudss
+        HINTS
+            "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE}/libcudss/${CUDAToolkit_VERSION_MAJOR}"
+            "/usr/lib/x86_64-linux-gnu/libcudss/${CUDAToolkit_VERSION_MAJOR}"
+            "${CUDAToolkit_LIBRARY_DIR}"
+            "/usr/local/cuda/lib64"
+    )
+    if (CUDSS_INCLUDE_DIR AND CUDSS_LIBRARY)
+        if (NOT TARGET CUDA::cudss)
+            add_library(CUDA::cudss UNKNOWN IMPORTED)
+            set_target_properties(CUDA::cudss PROPERTIES
+                IMPORTED_LOCATION "${CUDSS_LIBRARY}"
+                INTERFACE_INCLUDE_DIRECTORIES "${CUDSS_INCLUDE_DIR}"
+            )
+        endif()
+        set(CUDA_CUDSS_TARGET CUDA::cudss)
+    endif()
+endif()
+
+if (CUDA_CUDSS_TARGET)
+    set(CUDA_HAS_CUDSS TRUE)
+    message(STATUS "Found cuDSS (${CUDA_CUDSS_TARGET}); using cuDSS for GPU sparse direct solvers")
+else()
+    set(CUDA_HAS_CUDSS FALSE)
+    if (CUDAToolkit_VERSION VERSION_GREATER_EQUAL "13.0")
+        message(WARNING "cuDSS was not found on CUDA ${CUDAToolkit_VERSION}. Falling back to deprecated cusolverSp for GPU sparse QR; install cuDSS to avoid deprecated cusolverSp.")
+    endif()
+endif()
+
 # When nvcc uses an older GCC host compiler wrapper (e.g. g++-13 under nvcc 12.4)
 # than CMAKE_CXX_COMPILER (e.g. g++-15), avoid prepending the older GCC's libstdc++
 # directory to C++ link lines.
